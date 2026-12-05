@@ -49,6 +49,21 @@ public sealed class WebServerTests : IAsyncLifetime
         return req;
     }
 
+    [Theory]
+    [InlineData("127.0.0.1", true)]
+    [InlineData("::1", true)]
+    [InlineData("::ffff:127.0.0.1", true)]
+    [InlineData("192.168.1.20", false)]
+    [InlineData("10.0.0.5", false)]
+    [InlineData("2001:db8::1", false)]
+    public void Only_loopback_peers_are_local(string address, bool expected)
+    {
+        Assert.Equal(expected, WebServer.IsLocalPeer(new IPEndPoint(IPAddress.Parse(address), 50000)));
+    }
+
+    [Fact]
+    public void A_missing_peer_is_not_local() => Assert.False(WebServer.IsLocalPeer(null));
+
     [Fact]
     public async Task Serves_the_page_and_its_modules()
     {
