@@ -59,8 +59,10 @@ public sealed class WebServerTests : IAsyncLifetime
     public void Only_loopback_peers_are_local(string address, bool expected)
     {
         Assert.Equal(expected, WebServer.IsLocalPeer(new IPEndPoint(IPAddress.Parse(address), 50000)));
-        Assert.False(WebServer.IsLocalPeer(null));
     }
+
+    [Fact]
+    public void A_missing_peer_is_not_local() => Assert.False(WebServer.IsLocalPeer(null));
 
     [Fact]
     public async Task Serves_the_page_and_its_modules()

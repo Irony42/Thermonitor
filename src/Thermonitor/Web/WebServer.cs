@@ -157,7 +157,6 @@ internal sealed class WebServer(SensorHub hub, WebServerOptions options)
 
     private async Task HandleAsync(HttpListenerContext ctx)
     {
-        Touch();   // a window about to connect (ping, page load) keeps the server up
         var req = ctx.Request;
         var res = ctx.Response;
         try
@@ -172,6 +171,7 @@ internal sealed class WebServer(SensorHub hub, WebServerOptions options)
                 res.StatusCode = 403;
                 return;
             }
+            Touch();   // a window about to connect (ping, page load) keeps the server up; a refused peer must not
             if (!string.Equals(req.Url?.Authority, _authority, StringComparison.OrdinalIgnoreCase))
             {
                 res.StatusCode = 421;   // only ever answer to http://localhost:<port>
