@@ -1,7 +1,7 @@
 // What the land shows, without drawing it: which ridges stand where, how high, and the sentence in
 // the sky. No DOM, no WebGL: tested under Node.
 
-import { statusOf, coreLabel, shortName, degR } from './domain.js';
+import { statusOf, coreLabel, shortName, lowerBound, degR } from './domain.js';
 
 export const DEPTH = 14;            // world units covered by the time window
 export const T0 = 20, HMAX = 3.6;   // altitude: T0 °C is the ground, 100 °C is HMAX
@@ -94,6 +94,21 @@ export function resampleLane(out, at, times, a, first, step, gapMs, start = 0) {
   // a sudden jump becomes a slope over a few steps, peaks keep their height
   for (let k = 1; k < NT; k++) out[at + k] = Math.max(out[at + k], out[at + k - 1] - MAX_STEP);
   for (let k = NT - 2; k >= 0; k--) out[at + k] = Math.max(out[at + k], out[at + k + 1] - MAX_STEP);
+}
+
+/**
+ * The reading that made the relief what it is at time t: the hottest of the time step, or the peak whose
+ * slope passes there. Index in `times`, or -1 where nothing was measured.
+ */
+export function readingAt(times, a, t, step, gapMs) {
+  const reach = Math.max(gapMs, step * (2 + 90 / MAX_STEP));
+  let best = -1, score = -Infinity;
+  for (let k = lowerBound(times, t - reach); k < times.length && times[k] <= t + reach; k++) {
+    if (a[k] == null) continue;
+    const s = a[k] - MAX_STEP * Math.max(0, Math.abs(times[k] - t) / step - 1);
+    if (s > score) { score = s; best = k; }
+  }
+  return best;
 }
 
 /** Hottest reading of a group now: { i, v, status }, or null when it is silent. `now(i)` gives a sensor's value. */

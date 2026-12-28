@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLand, resampleLane, familyOf, hottestOf, culprit, weather, NT, T0, MAX_LANES } from '../../src/Thermonitor/wwwroot/js/coulee-model.js';
+import { buildLand, resampleLane, readingAt, familyOf, hottestOf, culprit, weather, NT, T0, MAX_LANES } from '../../src/Thermonitor/wwwroot/js/coulee-model.js';
 import { buildGroups } from '../../src/Thermonitor/wwwroot/js/domain.js';
 
 const NB = String.fromCharCode(160);
@@ -71,6 +71,18 @@ test('relief: a sensor that went silent leaves the land', () => {
   const out = lane(times, a, 0, 1000);
   assert.equal(out[41], 60, 'the last reading holds for a moment');
   assert.equal(out[80], T0);
+});
+
+test('pointing at a peak gives the reading that made it, wherever on its slope', () => {
+  const step = 11500, times = Array.from({ length: 3600 }, (_, i) => i * 1000), a = times.map((_, i) => i === 1800 ? 95 : 40);
+  const out = lane(times, a, 0, step);
+  for (let k = 0; k < NT - 10; k++) {
+    const v = a[readingAt(times, a, k * step, step, 5000)];
+    if (out[k] > 55) assert.equal(v, 95, `step ${k}, relief ${out[k]}`);
+    if (Math.abs(k * step - 1800e3) > 20 * step) assert.equal(v, 40);
+  }
+  assert.equal(readingAt([0, 1000, 900000], [50, 51, 52], 450000, 1000, 5000), -1, 'nothing measured there');
+  assert.equal(readingAt([0, 1000, 2000], [50, 58, 50], 1950, 190, 5000), 2, 'short window: the nearest reading');
 });
 
 test('the number, the place and the words of the sky agree', () => {

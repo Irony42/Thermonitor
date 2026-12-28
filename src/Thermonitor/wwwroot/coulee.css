@@ -9,7 +9,8 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
 #stage{position:fixed;inset:0}
 #gl,#chart{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
-#gl{touch-action:pan-y;cursor:grab}
+#gl{touch-action:none;cursor:grab}
+:host(.narrow) #gl{touch-action:pan-y}
 #gl.drag{cursor:grabbing}
 #gl.pick{cursor:crosshair}
 #chart{pointer-events:none}
@@ -48,6 +49,7 @@ header>*{pointer-events:auto}
 .massif{position:absolute;bottom:0;left:0;display:flex;flex-direction:column;align-items:center;text-align:center;padding:2px 2px 4px;
   text-shadow:0 1px 2px #000,0 0 12px #000c;border-radius:6px}
 .massif .nm{font:600 16px/1.15 Bahnschrift,sans-serif;font-stretch:85%;color:#e6ebf0;min-height:18px;display:flex;align-items:flex-end;justify-content:center;gap:6px;overflow-wrap:anywhere}
+.massif .nm span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .massif .nm i{display:none;width:14px;height:4px;border-radius:2px;flex:none;align-self:center}
 :host(.coupe) .massif .nm i{display:block}
 .massif .val{font:700 64px/.98 Bahnschrift,sans-serif;font-stretch:75%;font-variant-numeric:tabular-nums;letter-spacing:-.005em;color:#fffaf2;white-space:nowrap}
@@ -126,7 +128,7 @@ header>*{pointer-events:auto}
 #table th.scale{text-align:center}
 #table td{text-align:right;padding:2.5px 0;border-bottom:1px solid #ffffff14;font:400 15px/1.35 Bahnschrift,sans-serif}
 #table td:first-child{font:13px/1.35 "Segoe UI Variable Text","Segoe UI",sans-serif}
-#table td:first-child{white-space:nowrap}
+#table td:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #table td:first-child .mk{float:right;margin-right:2px}
 #table .mk svg{width:10px;height:10px;vertical-align:-1px}
 .mk[data-s="0"]{color:#bfe0f5}.mk[data-s="1"]{color:#ffd166}.mk[data-s="2"]{color:#ff9b45}.mk[data-s="3"]{color:#ff5a45}

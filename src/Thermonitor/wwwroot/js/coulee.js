@@ -5,7 +5,7 @@
 import { S, ui } from './store.js';
 import { KIND, STATUS, statusOf, statsOf, bucketMax, lastValid, lowerBound, nearestIndex, spreadLabels, timeStep,
          coreLabel, clock, deg1, degS, degR, fmt1, esc } from './domain.js';
-import { DEPTH, T0, HMAX, NT, MAX_LANES, HIDDEN_T, buildLand, resampleLane, familyOf, hottestOf, culprit, weather } from './coulee-model.js';
+import { DEPTH, T0, HMAX, NT, MAX_LANES, HIDDEN_T, buildLand, resampleLane, readingAt, familyOf, hottestOf, culprit, weather } from './coulee-model.js';
 import { BANK_FS, BANK_VS, BRIGHT_FS, CLIFF_FS, CLIFF_VS, CREST_VS, DOWN_FS, EDGE_VS, EMBER_FS, FINAL_FS,
          FULL_VS, GROUND_VS, LINE_FS, NOISE_FS, PART_VS, ROCK_FS, RULE_FS, RULE_VS, SKY_FS, SLAB_VS,
          SLOPE_FS, SMOKE_FS, TERRAIN_VS } from './coulee-shaders.js';
@@ -53,22 +53,39 @@ const MARKUP = `
 <section id="table" hidden aria-label="Tous les capteurs"></section>
 <div class="sr" aria-live="polite" id="say"></div>`;
 
-/* The stylesheet must be there before the first measure of the layout: loading this module waits for it. */
 const sheet = new CSSStyleSheet();
-sheet.replaceSync(await (await fetch('/coulee.css')).text());
+let styled = false;
+/** Must be done before the first mount: the layout is measured at once. Can be tried again after a failure. */
+export async function loadStyles() {
+  if (styled) return;
+  const r = await fetch('/coulee.css');
+  if (!r.ok) throw new Error('coulee.css: ' + r.status);
+  sheet.replaceSync(await r.text());
+  styled = true;
+}
 
 /**
  * Builds the land in `host` for these groups. Throws without WebGL 2.
  * hidden: null, or { title, html, short, action, act(button) } for the components Windows keeps from us.
  * api: { live(): {cls, txt}, setWindow(ms), setRate(ms), classic(), lost() }.
+ * resume: what state() gave before the list of sensors changed, to open where the user was.
  */
-export function mountCoulee(host, groups, hidden, api) {
+export function mountCoulee(host, groups, hidden, api, resume = null) {
+  const undo = []; // everything to give back, also when the mount fails half way
+  const dispose = () => { while (undo.length) undo.pop()(); };
+  try { return { ...grow(host, groups, hidden, api, resume, undo), dispose }; }
+  catch (e) { dispose(); throw e; }
+}
+
+function grow(host, groups, hidden, api, resume, undo) {
 const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
 root.adoptedStyleSheets = [sheet];
 root.innerHTML = MARKUP;
+undo.push(() => { root.replaceChildren(); host.className = ''; });
 const $ = s => root.querySelector(s);
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const gone = new AbortController(); // ends every listener put on window
+undo.push(() => gone.abort());
 
 /* ---------- readings ---------- */
 const valueNow = i => { const a = S.v[i], k = lastValid(a, a.length, 4); return k < 0 ? null : a[k]; };
@@ -127,8 +144,9 @@ laneDip.set(laneDipT);
 const grid = new Float32Array(NT * NL);
 let winMs = ui.win, winT = ui.win, gridFirst = 0, gridStep = 1, gridDirty = true, lastSlot = -1;
 const gapMs = () => Math.max(5000, S.interval * 3.5);
-/** The clock of the land. It stops shortly after the last reading: no news must not look like steady heat. */
-const tNow = () => Math.min(Date.now(), S.t[S.t.length - 1] + Math.max(2500, S.interval * 2));
+/** The clock of the land. It stops shortly after the last reading: no news must not look like steady heat.
+    Never before it either: the PC's clock can be set back, the readings' times only grow. */
+const tNow = () => { const last = S.t[S.t.length - 1]; return clamp(Date.now(), last, last + Math.max(2500, S.interval * 2)); };
 
 function resample(now) {
   gridStep = winMs / (NT - 6);
@@ -152,8 +170,12 @@ function tempAt(l, z, now) {
    WebGL2
    ================================================================ */
 const canvas = $('#gl');
-const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
-if (!gl) throw new Error('WebGL 2 indisponible');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power', failIfMajorPerformanceCaveat: true });
+if (!gl) throw new Error('no WebGL 2');
+undo.push(() => gl.getExtension('WEBGL_lose_context')?.loseContext()); // hand the memory back now, not at the next collection
+// Drawn by the processor, the land would take every core for one frame a second.
+const renderer = gl.getExtension('WEBGL_debug_renderer_info') ? gl.getParameter(37446) : '';
+if (/SwiftShader|Basic Render|llvmpipe/i.test(renderer)) throw new Error('software WebGL: ' + renderer);
 const hdr = !!gl.getExtension('EXT_color_buffer_float');
 
 function program(vs, fs) {
@@ -729,10 +751,14 @@ const ICON = [
   '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 0l4 4 4-4 2 2-4 4 4 4-2 2-4-4-4 4-2-2 4-4-4-4z" fill="currentColor"/></svg>'];
 const statusHTML = s => s == null ? '—' : ICON[s] + STATUS[s].label;
 const big = v => v == null ? '—' : fmt1(v).replace(/,(\d)$/, '<small>,$1°</small>');
-const gName = g => g.kind === 'disk' || g.kind === 'other' ? g.name : KIND[g.kind].label;
+/** By role; by model for disks, and as soon as two components share a role (two graphics cards). */
+const gName = g => g.kind === 'disk' || g.kind === 'other' || groups.some(o => o !== g && o.kind === g.kind) ? g.name : KIND[g.kind].label;
+/** Two chips of a board can both have a "System": then the chip is part of the name. */
+const twins = new Set();
+for (const g of groups) for (const i of g.all) if (S.sensors[i].sub && g.all.some(j => j !== i && S.sensors[j].name === S.sensors[i].name)) twins.add(i);
 const sName = i => {
   const s = S.sensors[i];
-  return SHORT[s.name] ?? (familyOf(s.name) ? coreLabel(s.name) : s.name);
+  return (SHORT[s.name] ?? (familyOf(s.name) ? coreLabel(s.name) : s.name)) + (twins.has(i) ? ' · ' + s.sub : '');
 };
 const COLORS = ['#f6f0e4', '#58c8ff', '#c7a4ff', '#f2bd3d', '#4fdca0', '#ff8496', '#9fb3c4', '#d9e36a', '#ff9d4d', '#7f9cff'];
 const colorOfMassif = m => COLORS[groups.indexOf(m.g) % COLORS.length];
@@ -752,6 +778,7 @@ for (const m of massifs) {
   b.type = 'button'; b.className = 'massif';
   b.innerHTML = '<span class="nm"><i></i><span></span></span><span class="val"></span><span class="st"></span><span class="why"></span><span class="mm"></span>';
   b.querySelector('.nm span').textContent = gName(m.g);
+  b.title = m.g.name;
   b.querySelector('.nm i').style.background = colorOfMassif(m);
   b.onclick = () => open(m);
   b.onmouseenter = () => { dirty = true; };
@@ -766,7 +793,7 @@ function live() {
   $('.live').dataset.k = s.cls;
 }
 
-let lastSay = '';
+let lastSay = '', lastLabelH = 0;
 function texts() {
   for (const m of massifs) {
     if (!m.g) continue;
@@ -780,6 +807,7 @@ function texts() {
     q('.mm').innerHTML = `<span>min <b>${degR(s.min)}</b></span><span>max <b>${degR(s.max)}</b></span>`;
     m.el.setAttribute('aria-label', `${gName(g)}, ${deg1(s.now)}, ${st == null ? '' : STATUS[st].label}${why ? ', à cause de ' + why : ''}, minimum ${degR(s.min)}, maximum ${degR(s.max)}. Voir ses capteurs.`);
   }
+  lastLabelH = massifs[massifs.length - 1].el.offsetHeight;
   live();
   setText($('#weather'), weather(groups, valueNow, !!hidden));
   const say = groups.map(g => { const s = hottestOf(g, valueNow)?.status; return s >= 2 ? `${gName(g)}${NB}: ${STATUS[s].label}` : ''; }).filter(Boolean).join(', ');
@@ -791,7 +819,7 @@ function texts() {
 
 /* ---------- opened massif ---------- */
 const lanesEl = $('#lanes'), headEl = $('#focusHead');
-function open(m) {
+function open(m, takeFocus = true) {
   focus = m;
   host.classList.add('focus');
   headEl.hidden = false; lanesEl.hidden = false;
@@ -811,7 +839,7 @@ function open(m) {
     return d;
   });
   retarget(); texts(); dirty = true;
-  $('#back').focus({ preventScroll: true });
+  if (takeFocus) $('#back').focus({ preventScroll: true });
 }
 function close() {
   if (!focus) return;
@@ -858,13 +886,15 @@ function tableTexts() {
       const t = document.createElement('table');
       t.innerHTML = `<colgroup><col><col style="width:72px"><col style="width:54px"><col style="width:50px"><col style="width:62px"><col style="width:50px"></colgroup><caption><div class="cap"><span></span><span class="st"></span></div></caption><thead><tr><th scope="col">Capteur</th><th scope="col" class="scale">${SCALE_LO}° à ${SCALE_HI}°</th><th scope="col">Actuel</th><th scope="col">Min</th><th scope="col">Moyenne</th><th scope="col">Max</th></tr></thead><tbody></tbody>`;
       t.caption.querySelector('span').textContent = gName(g);
+      t.caption.title = g.name;
       t.dataset.g = n;
       for (const i of [...g.lines, ...g.cores]) {
         const tr = t.tBodies[0].insertRow();
         tr.dataset.i = i;
         const name = tr.insertCell();
         name.innerHTML = '<span></span><span class="mk"></span>';
-        name.firstChild.textContent = S.sensors[i].name;
+        name.firstChild.textContent = S.sensors[i].name + (twins.has(i) ? ' · ' + S.sensors[i].sub : '');
+        name.title = name.firstChild.textContent;
         tr.insertCell().innerHTML = '<div class="bar" aria-hidden="true"><i class="range"></i><i class="cur"></i></div>';
         for (let k = 0; k < 4; k++) tr.insertCell();
         tr.cells[2].className = 'now';
@@ -943,8 +973,16 @@ function chartSeries() {
     return { l, s: m.g.primary, name: gName(m.g), color: colorOfMassif(m), w: 2.2, dash: [] };
   });
 }
+/* The cursor stands on the points of the curves, never between two of them nor where nothing was measured. */
+const nearestPoint = (p, t) => { const k = p.length ? nearestIndex(p.map(a => a.t), t) : -1; return k < 0 ? null : p[k]; };
+function cursorTime(t) {
+  let best = null;
+  for (const p of chart._map.pts) { const a = nearestPoint(p, t); if (a && (best == null || Math.abs(a.t - t) < Math.abs(best - t))) best = a.t; }
+  return best != null && Math.abs(best - t) <= chart._map.hole ? best : null;
+}
+const pointAt = (p, t) => { const a = nearestPoint(p, t); return a && a.t === t ? a.v : null; };
 function drawChart(now) {
-  const dpr = Math.min(devicePixelRatio || 1, 1.5);
+  const dpr = chart.width / VW;
   cx2.setTransform(dpr, 0, 0, dpr, 0, 0);
   cx2.clearRect(0, 0, VW, VH);
   if (morph <= 0) return;
@@ -962,7 +1000,7 @@ function drawChart(now) {
   if (nr.hi - nr.lo < 30) nr.hi = nr.lo + 30;
   const X = t => R.r - (now - t) / winMs * (R.r - R.l);
   const Y = v => R.b - (v - nr.lo) / (nr.hi - nr.lo) * (R.b - R.t);
-  chart._map = { X, Y, R, now, series };
+  chart._map = { X, Y, R, now, series, pts, hole };
 
   const bg = smooth01((morph - .45) / .5);
   cx2.fillStyle = `rgba(7,10,15,${bg * .93})`;
@@ -1021,21 +1059,28 @@ function drawChart(now) {
     ends.push({ q, y: ly, v: valueNow(q.s), n });
   });
   cx2.globalAlpha = ax;
+  // no room for every name: the highlighted curve, the package and its aggregates, then the hottest
+  const room = Math.max(1, Math.floor((R.b - R.t) / 12) + 1);
+  if (ends.length > room) {
+    const rank = e => e.q.l === hiL ? 1e6 : (focus && familyOf(S.sensors[e.q.s].name) ? 0 : 1e3) + (e.v ?? 0);
+    ends.sort((a, b) => rank(b) - rank(a)).length = room;
+  }
   ends.sort((a, b) => a.n - b.n);
   if (ends.length) {
-    const ys = spreadLabels(ends.map(e => e.y), narrow ? 17 : focus && ends.length > 14 ? Math.min(18, (R.b - R.t) / (ends.length - 1)) : 20, R.t, R.b);
+    const gap = Math.min(narrow ? 17 : focus && ends.length > 14 ? 18 : 20, (R.b - R.t) / Math.max(1, ends.length - 1));
+    const ys = spreadLabels(ends.map(e => e.y), gap, R.t, R.b);
     cx2.textAlign = 'left';
     chart._map.ends = ends.map((e, i) => ({ l: e.q.l, y: ys[i] }));
     ends.forEach((e, i) => {
       cx2.globalAlpha = ax * (faded(e.q) ? .35 : 1);
       cx2.strokeStyle = e.q.color; cx2.lineWidth = 1;
       cx2.beginPath(); cx2.moveTo(R.r + 3, e.y); cx2.lineTo(R.r + 11, ys[i]); cx2.stroke();
-      cx2.font = 'bold 15px Bahnschrift, "Segoe UI", sans-serif';
+      cx2.font = `bold ${Math.min(15, Math.floor(gap))}px Bahnschrift, "Segoe UI", sans-serif`;
       cx2.fillStyle = e.q.color;
       const val = degS(e.v);
       cx2.fillText(val, R.r + 14, ys[i]);
       if (!narrow) {
-        cx2.font = '13px "Segoe UI Variable Text", "Segoe UI", sans-serif';
+        cx2.font = `${Math.min(13, Math.floor(gap))}px "Segoe UI Variable Text", "Segoe UI", sans-serif`;
         cx2.fillStyle = '#e3e9ee';
         cx2.fillText(e.q.name, R.r + 62, ys[i], 180);
       }
@@ -1044,12 +1089,12 @@ function drawChart(now) {
   }
   // cursor
   const ct = $('#ctip');
-  if (chartT != null && morph >= 1) {
-    const t = clamp(chartT, now - winMs, now), x = X(t);
-    const idx = nearestIndex(S.t, t), tt = S.t[idx];
+  const tt = chartT == null ? null : cursorTime(clamp(chartT, now - winMs, now));
+  if (tt != null && morph >= 1) {
+    const x = X(Math.min(tt, now));
     cx2.strokeStyle = '#ffffffaa'; cx2.lineWidth = 1;
     cx2.beginPath(); cx2.moveTo(x, R.t); cx2.lineTo(x, R.b); cx2.stroke();
-    const rows = series.map(q => ({ q, v: S.v[q.s][idx] })).sort((a, b) => (b.v ?? -1) - (a.v ?? -1));
+    const rows = series.map((q, n) => ({ q, v: pointAt(pts[n], tt) })).sort((a, b) => (b.v ?? -1) - (a.v ?? -1));
     for (const r of rows) {
       if (r.v == null) continue;
       cx2.fillStyle = r.q.color; cx2.strokeStyle = '#000';
@@ -1126,7 +1171,7 @@ function placeOverlays(now) {
   const times = [];
   const step = timeStep(winMs, narrow ? 320 : 620);
   const xr = massifs[massifs.length - 1].x1 + .1, wide = step < 60e3 ? 66 : 50;
-  const front = project([xr, 0, 0])[1];
+  const front = narrow || focus ? project([xr, 0, 0])[1] : Math.min(project([xr, 0, 0])[1], VH - 26 - lastLabelH - 8);
   times.push({ text: 'Maintenant', x: VW - 82, y: front });
   let lastY = front;
   for (let t = Math.floor(now / step) * step; t >= now - winMs; t -= step) {
@@ -1165,15 +1210,17 @@ press('#winSeg', ui.win / 1000); press('#rateSeg', S.interval); press('#viewSeg'
 
 function layout() {
   const was = narrow;
-  narrow = innerWidth < 900;
+  // the list takes over when the narrowest massif has no room for its number
+  const share = Math.min(...massifs.map(m => m.weight + .5)) / (worldHalf * 2 + .5);
+  narrow = innerWidth < 900 || share * (innerWidth - 142) < 100;
   host.classList.toggle('narrow', narrow);
   headH = $('header').offsetHeight;
   host.style.setProperty('--headH', headH + 'px');
   VW = $('#stage').clientWidth; VH = $('#stage').clientHeight;
   hScale = narrow ? 1.75 : VW / VH < 1.45 ? 1.12 : 1;
-  const dpr = Math.min(devicePixelRatio || 1, 1.5);
-  canvas.width = chart.width = Math.round(VW * dpr);
-  canvas.height = chart.height = Math.round(VH * dpr);
+  const dpr = devicePixelRatio || 1, ratio = Math.min(dpr, 1.5, Math.sqrt(4.2e6 / (VW * VH))); // a 4K screen is not worth four times the work
+  chart.width = Math.round(VW * Math.min(dpr, 2)); chart.height = Math.round(VH * Math.min(dpr, 2));
+  canvas.width = Math.round(VW * ratio); canvas.height = Math.round(VH * ratio);
   targets(canvas.width, canvas.height);
   if (was !== narrow) for (const m of massifs) { m.el.style.width = ''; m.el.style.transform = ''; }
   dirty = true;
@@ -1181,10 +1228,13 @@ function layout() {
 addEventListener('resize', () => { layout(); cameraMatrix(easeIO(morph), easeIO(intro)); texts(); }, { signal: gone.signal });
 const headObserver = new ResizeObserver(() => { if ($('header').offsetHeight !== headH) { layout(); texts(); } });
 headObserver.observe($('header'));
+undo.push(() => headObserver.disconnect());
 
 let tickDirty = true, lightAge = 9, lastNow = tNow();
 
 function frame(dt) {
+  cam.idle += dt;
+  if (calm && cam.idle > 3 && !dragging && (cam.userYaw || cam.userPitch)) { cam.userYaw = cam.userPitch = 0; dirty = true; }
   if (calm && !dirty && !tickDirty) return;
   const now = tNow();
   const k = calm ? 1 : 1 - Math.exp(-dt * 4.2);
@@ -1200,7 +1250,7 @@ function frame(dt) {
     if (Math.abs(winMs - winT) < winT * .004) winMs = winT;
     gridDirty = true; moving = true;
   }
-  if (!calm) scroll = (scroll + Math.max(0, now - lastNow) / winMs * DEPTH) % 8; // the rock moves with the clock of the land
+  if (!calm) scroll = (scroll + Math.max(0, now - lastNow) / winMs * DEPTH) % 200; // 200: every noise scale of the shaders is back at its start there; the rock moves with the clock of the land
   lastNow = now;
 
   for (let l = 0; l < NL; l++) {
@@ -1229,7 +1279,6 @@ function frame(dt) {
     morph = morphT > morph ? Math.min(1, morph + s) : Math.max(0, morph - s);
     moving = true;
   }
-  cam.idle += dt;
   if (cam.idle > 3 && !dragging && (cam.userYaw || cam.userPitch)) {
     const e = Math.exp(-dt * 1.1);
     cam.userYaw *= e; cam.userPitch *= e;
@@ -1245,7 +1294,7 @@ function frame(dt) {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NT, NL, gl.RED, gl.FLOAT, grid);
   }
   lightAge += dt;
-  if (moving || intro < 1 || (relight && lightAge > .25)) { buildLight(now); lightAge = 0; }
+  if (moving || intro < 1 || (relight && (calm || lightAge > .25))) { buildLight(now); lightAge = 0; }
 
   const covered = view === 'table' || morph >= 1;
   if (!covered || dirty) {
@@ -1305,7 +1354,9 @@ function updateTip(now) {
   if (!h) { tipEl.hidden = true; canvas.classList.remove('pick'); return; }
   canvas.classList.add('pick');
   const t = now + h.z / DEPTH * winMs;
-  const idx = nearestIndex(S.t, t), v = S.v[lanes[h.l].s][idx];
+  const a = S.v[lanes[h.l].s], idx = readingAt(S.t, a, t, gridStep, gapMs());
+  if (idx < 0) { tipEl.hidden = true; return; }
+  const v = a[idx];
   const p = project([laneX[h.l], alt(tempAt(h.l, h.z, now)), h.z]); // the stem stands on the relief, the text gives the measure
   const sr = canvas.getBoundingClientRect();
   tipEl.hidden = false;
@@ -1346,6 +1397,8 @@ canvas.addEventListener('pointerup', e => {
   const h = pick(e.clientX - r.left, e.clientY - r.top, tNow());
   if (h && !focus) { hideTip(); open(h.m); }
 });
+/* A swipe taken over by the system, a lost capture: the button is no longer ours. */
+for (const type of ['pointercancel', 'lostpointercapture']) canvas.addEventListener(type, () => { dragging = null; canvas.classList.remove('drag'); });
 canvas.addEventListener('pointerleave', () => { if (!dragging) { hideTip(); dirty = true; } });
 canvas.addEventListener('keydown', e => {
   const k = { ArrowLeft: [.08, 0], ArrowRight: [-.08, 0], ArrowUp: [0, .06], ArrowDown: [0, -.06] }[e.key];
@@ -1366,9 +1419,9 @@ chart.addEventListener('pointermove', e => {
     let best = 11;
     for (const end of m.ends || []) if (Math.abs(end.y - y) < best) { best = Math.abs(end.y - y); hiL = end.l; }
   } else if (chartT != null) {
-    const idx = nearestIndex(S.t, chartT);
+    const tt = cursorTime(chartT);
     let best = 6;
-    for (const q of m.series) { const v = S.v[q.s][idx]; if (v != null && Math.abs(m.Y(v) - y) < best) { best = Math.abs(m.Y(v) - y); hiL = q.l; } }
+    if (tt != null) m.series.forEach((q, n) => { const v = pointAt(m.pts[n], tt); if (v != null && Math.abs(m.Y(v) - y) < best) { best = Math.abs(m.Y(v) - y); hiL = q.l; } });
   }
   dirty = true; drawChart(tNow());
 });
@@ -1407,22 +1460,32 @@ gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NT, NL, gl.RED, gl.FLOAT, grid);
 for (const m of massifs) m.rise = 1;
 if (!calm) prewarm(tNow());
 for (const m of massifs) m.rise = calm ? 1 : 0;
+if (resume) {
+  intro = 1;
+  for (const m of massifs) m.rise = 1;
+  const m = massifs.find(q => q.g && q.g.id === resume.group);
+  if (m) { open(m, false); laneX.set(laneXT); laneDip.set(laneDipT); focusAmt = 1; for (const q of massifs) { q.rise = q.riseT; q.flank = q.flankT; } }
+  if (resume.view !== 'relief') { setView(resume.view); morph = morphT; }
+}
 buildLight(tNow());
 texts();
 
 /* 30 frames a second in front, half of that behind another window, none when hidden.
    A thermometer must not warm the PC it watches. */
-let raf = 0, lastFrame = performance.now();
+let raf = 0, lastFrame = performance.now(), lastRatio = devicePixelRatio;
 function loop(t) {
   raf = requestAnimationFrame(loop);
   const due = t - lastFrame;
   if (due < 1000 / (document.hasFocus() ? 30 : 15) - 2) return;
   lastFrame = t;
+  // another screen, another scaling: no resize event comes
+  if (devicePixelRatio !== lastRatio) { lastRatio = devicePixelRatio; layout(); texts(); }
   const dt = Math.min(.1, due / 1000);
   ease(dt);
   frame(dt);
 }
 raf = requestAnimationFrame(loop);
+undo.push(() => cancelAnimationFrame(raf));
 
 canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); api.lost(); }, { signal: gone.signal });
 
@@ -1432,11 +1495,8 @@ return {
   /** The server changed the measuring rate. */
   rate() { press('#rateSeg', S.interval); },
   live,
-  dispose() {
-    cancelAnimationFrame(raf);
-    gone.abort(); headObserver.disconnect();
-    gl.getExtension('WEBGL_lose_context')?.loseContext(); // hand the memory back now, not at the next collection
-    root.replaceChildren(); host.className = '';
-  },
+  /** A fresh snapshot came: a request for admin rights that led nowhere can be made again. */
+  refresh() { const b = root.querySelector('#denied button'); if (b) { b.disabled = false; b.textContent = hidden.action; } },
+  state: () => ({ view, group: focus?.g.id ?? null }),
 };
 }

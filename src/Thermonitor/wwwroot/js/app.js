@@ -139,17 +139,19 @@ function rebuild() {
 }
 
 /* ---------- La coulée ---------- */
-let land = null, landKey = '', landLoading = false;
+let land = null, landKey = '', landLoading = false, landState = null;
 
 /** What the land is made of: while this stays the same, a new snapshot does not start it over. */
 const landShape = () => JSON.stringify([S.admin, S.pawnio, groups.map(g => [g.id, g.lines, g.cores])]);
 
+const landWanted = () => ui.land && conn !== 'connecting' && S.state === 'ready' && S.t.length > 0 && groups.length > 0;
+
 /** Shows the land when it is wanted and there is something to show. Returns true when it covers the page. */
 function renderLand() {
-  const wanted = ui.land && conn !== 'connecting' && S.state === 'ready' && S.t.length > 0 && groups.length > 0;
-  if (!wanted) { closeLand(); return false; }
+  if (!landWanted()) { closeLand(); landState = null; return false; }
   const key = landShape();
-  if (land && landKey === key) { land.rate(); land.tick(); return true; }
+  if (land && landKey === key) { land.rate(); land.refresh(); land.tick(); return true; }
+  if (land) landState = land.state();   // a sensor came or went: open again where the user was
   closeLand();
   landKey = key;
   loadLand();
@@ -158,31 +160,37 @@ function renderLand() {
 async function loadLand() {
   if (landLoading) return;
   landLoading = true;
+  let mod;
   try {
-    const { mountCoulee } = await import('./coulee.js');
-    landLoading = false;
-    if (land || !ui.land || !S.t.length || !groups.length) return;
+    mod = await import('./coulee.js');
+    await mod.loadStyles();
+  } catch (e) {
+    console.error(e);
+    landFailed('La coulée n’a pas pu se charger : réessaie dans un instant');
+    return;
+  } finally { landLoading = false; }
+  if (land || !landWanted()) return;
+  try {
     const host = $('#land');
     host.hidden = false;
     document.documentElement.classList.add('land');
-    land = mountCoulee(host, groups, landHidden(), {
+    land = mod.mountCoulee(host, groups, landHidden(), {
       live: liveState,
       setWindow(ms) { ui.win = ms; storage.set('win', ms); renderSegs(); },
       setRate,
       classic: () => showLand(false),
       lost: () => landFailed('La carte graphique a coupé l’affichage : retour à la vue classique'),
-    });
+    }, landState);
+    landState = null;
     postTheme();
   } catch (e) {
-    landLoading = false;
     console.error(e);
-    landFailed('La coulée demande WebGL 2, indisponible ici : vue classique');
+    landFailed('La coulée a besoin de la carte graphique (WebGL 2), indisponible ici : vue classique');
   }
 }
 /** Back to the classic page for this session; the preference is kept for the next start. */
 function landFailed(msg) {
   ui.land = false;
-  closeLand();
   rebuild();
   toast(msg);
 }
