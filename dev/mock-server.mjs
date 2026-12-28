@@ -1,6 +1,7 @@
 // UI playground: serves wwwroot with simulated sensors (no admin, no .NET).
-//   node dev/mock-server.mjs [port] [--limited]
+//   node dev/mock-server.mjs [port] [--limited] [--hot]
 //   --limited  behaves like a server without admin rights (CPU/board sensors missing, elevate banner)
+//   --hot      heavy load, just reached its peak when the server starts (for the README shots of La coulée)
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, normalize, sep } from 'node:path';
@@ -9,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 const args = process.argv.slice(2);
 const port = +(args.find(a => /^\d+$/.test(a)) || 8788);
 const limited = args.includes('--limited');
+const hot = args.includes('--hot');
 const root = fileURLToPath(new URL('../src/Thermonitor/wwwroot/', import.meta.url));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.ico': 'image/x-icon' };
 
@@ -38,13 +40,14 @@ add('nvme/1', 'WD_BLACK SN850X 1000GB', 'Storage', 'Temperature', 36, 8);
 let interval = 1000;
 const state = sensors.map(() => 0);
 // Bursts of "work" every ~90 s, plus a slow drift.
-const load = t => { const p = (t / 1000) % 90; return p > 55 && p < 80 ? 1 : 0.12 + 0.08 * Math.sin(t / 23000); };
+const phase = hot ? 68 - (Date.now() / 1000) % 90 : 0;
+const load = t => { const p = (t / 1000 + phase + 90) % 90; return p > 55 && p < 80 ? 1 : 0.12 + 0.08 * Math.sin(t / 23000); };
 const needsAdmin = s => ['Cpu', 'Motherboard', 'Memory'].includes(s.hwType);
 function sample(t) {
   const L = load(t);
   return sensors.map((s, i) => {
     if (s.base == null || (limited && needsAdmin(s))) return null;
-    const target = s.base + s.swing * L;
+    const target = s.base + s.swing * L + (hot ? (s.hwType === 'Cpu' ? 15 : 5) : 0);
     state[i] = state[i] ? state[i] + (target - state[i]) * 0.18 + (Math.random() - 0.5) * 1.6 : target;
     return Math.round(state[i] * 10) / 10;
   });
