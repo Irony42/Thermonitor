@@ -1,24 +1,35 @@
 // README screenshots: drives headless Chrome over the DevTools protocol (no dependencies).
-//   node dev/screenshots.mjs [url]       default url: http://localhost:8787/ (a running Thermonitor)
-// Writes docs/screenshots/*.png. Works against the mock server too (node dev/mock-server.mjs).
+//   node dev/screenshots.mjs [url] [name...]   default url: http://localhost:8787/ (a running Thermonitor)
+//   name: only these shots. Without a name: dashboard, cpu-cores, dashboard-light and table.
+//   coulee and coulee-cpu must be named: they are taken with simulated sensors, right after
+//   starting the mock server with --hot.
+// Writes docs/screenshots/*.png (La coulée: *.jpg). Works against the mock server too (node dev/mock-server.mjs).
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const url = process.argv[2] || 'http://localhost:8787/';
+const args = process.argv.slice(2);
+const url = args.find(a => a.startsWith('http')) || 'http://localhost:8787/';
+const only = args.filter(a => !a.startsWith('http'));
 const outDir = fileURLToPath(new URL('../docs/screenshots/', import.meta.url));
 const PORT = 9333;
 const VIEWPORT = { width: 1440, height: 1000, deviceScaleFactor: 1.5, mobile: false };
 
 // Each shot: page preferences, then the area covered by these selectors (union of their boxes).
-const SHOTS = [
+const ALL = [
   { name: 'dashboard', prefs: { coulee: false, theme: 'dark', view: 'charts', win: 300000 }, area: ['.top', '.heroes', '.overview'] },
   { name: 'cpu-cores', prefs: { coulee: false, theme: 'dark', view: 'charts', win: 300000 }, area: ['.card.wide'] },
   { name: 'dashboard-light', prefs: { coulee: false, theme: 'light', view: 'charts', win: 300000 }, area: ['.top', '.heroes', '.overview'] },
   { name: 'table', prefs: { coulee: false, theme: 'dark', view: 'table', win: 300000 }, area: ['.top', '.heroes', '.table-card'], maxHeight: 1250 },
+  // La coulée fills the window: no area, the viewport is the shot. `run` is evaluated once the page is up.
+  { name: 'coulee', named: true, prefs: { coulee: true, win: 300000 } },
+  { name: 'coulee-cpu', named: true, prefs: { coulee: true, win: 300000 }, run: "document.querySelector('#land').shadowRoot.querySelector('.massif').click(); document.querySelector('#land').shadowRoot.activeElement?.blur()" },
 ];
+const unknown = only.filter(n => !ALL.some(s => s.name === n));
+if (unknown.length) throw new Error('no shot named ' + unknown.join(', '));
+const SHOTS = ALL.filter(s => only.length ? only.includes(s.name) : !s.named);
 
 function findBrowser() {
   const local = process.env.LOCALAPPDATA || '';
@@ -76,6 +87,21 @@ async function shoot(cdp, shot) {
   await cdp.send('Page.navigate', { url });
   await sleep(4000);   // snapshot, first ticks, chart animation
   await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+
+  if (shot.run) {
+    const { exceptionDetails: e } = await cdp.send('Runtime.evaluate', { expression: shot.run });
+    if (e) throw new Error(`${shot.name}: ${e.exception?.description ?? e.text}`);
+    await sleep(2500);
+  }
+  if (!shot.area) {
+    const { result } = await cdp.send('Runtime.evaluate', { returnByValue: true, expression: "document.documentElement.classList.contains('land')" });
+    if (!result.value) throw new Error(`${shot.name}: La coulée is not on screen (no hardware WebGL 2?)`);
+    const { data } = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 86 });   // rock and clouds: ten times lighter than a png
+    const file = join(outDir, shot.name + '.jpg');
+    writeFileSync(file, Buffer.from(data, 'base64'));
+    console.log(file);
+    return;
+  }
 
   const { result } = await cdp.send('Runtime.evaluate', {
     returnByValue: true,
