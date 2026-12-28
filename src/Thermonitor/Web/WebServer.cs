@@ -157,7 +157,6 @@ internal sealed class WebServer(SensorHub hub, WebServerOptions options)
 
     private async Task HandleAsync(HttpListenerContext ctx)
     {
-        Touch();   // a window about to connect (ping, page load) keeps the server up
         var req = ctx.Request;
         var res = ctx.Response;
         try
@@ -165,6 +164,14 @@ internal sealed class WebServer(SensorHub hub, WebServerOptions options)
             foreach (var (name, value) in SecurityHeaders) res.Headers[name] = value;
             var path = req.Url?.AbsolutePath ?? "/";
 
+            // "http://localhost:port/" is registered with http.sys by host name, which accepts connections on every
+            // interface and only filters on the Host header: a LAN peer could send "Host: localhost:8787".
+            if (!IsLocalPeer(req.RemoteEndPoint))
+            {
+                res.StatusCode = 403;
+                return;
+            }
+            Touch();   // a window about to connect (ping, page load) keeps the server up; a refused peer must not
             if (!string.Equals(req.Url?.Authority, _authority, StringComparison.OrdinalIgnoreCase))
             {
                 res.StatusCode = 421;   // only ever answer to http://localhost:<port>
@@ -225,6 +232,10 @@ internal sealed class WebServer(SensorHub hub, WebServerOptions options)
             catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException) { /* client gone */ }
         }
     }
+
+    /// <summary>Only this machine may talk to the (elevated) server.</summary>
+    internal static bool IsLocalPeer(IPEndPoint? peer) =>
+        peer is not null && IPAddress.IsLoopback(peer.Address.IsIPv4MappedToIPv6 ? peer.Address.MapToIPv4() : peer.Address);
 
     // Another site may not use the API (CSRF, or making the elevated server build megabyte snapshots).
     // Browsers send Sec-Fetch-Site; Origin covers older ones. Non-browser clients send neither.
