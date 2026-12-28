@@ -31,6 +31,12 @@ Petit outil Windows qui affiche en direct les températures du PC (processeur et
 
 ### Ce qu'on y voit
 
+Deux présentations des mêmes mesures. L'appli s'ouvre sur **La coulée** ; le bouton **Classique** ramène aux tuiles et aux graphiques, et le choix est mémorisé.
+
+**La coulée** : un champ de lave, un massif par composant, une crête par capteur. La hauteur et l'incandescence de la roche donnent la température, le temps s'éloigne vers l'horizon. Survoler le relief donne la mesure exacte, cliquer sur un massif l'ouvre capteur par capteur, **Coupe** (touche C) le met à plat en courbes. Sans WebGL 2, la page classique prend le relais.
+
+**La page classique** :
+
 - **Tuiles** : la température la plus représentative de chaque composant, son état (Normal, Chaud, Très chaud, Critique, avec des seuils propres à chaque type de composant), une jauge et une mini-courbe.
 - **Vue d'ensemble** : une courbe par composant (moyenne de ses capteurs), avec infobulle synchronisée entre tous les graphiques.
 - **Une carte par composant** : courbes des capteurs, légende cliquable (masquer une courbe), min / max sur la fenêtre. Pour le processeur, une carte thermique cœur par cœur.
@@ -92,7 +98,10 @@ src/Thermonitor/
     js/feed.js          suivi du flux (instantané, ticks, purge d'une heure) : testé sous Node
     js/store.js         état partagé et boucle de rendu
     js/charts.js        graphiques canvas (courbes, carte thermique des cœurs, mini-courbes)
-    js/app.js           réception des données, construction de la page
+    js/app.js           réception des données, construction de la page classique, bascule entre les vues
+    js/coulee.js        la vue « Coulée » (WebGL 2), dans son propre shadow root ; styles dans coulee.css
+    js/coulee-model.js  ce que le relief montre (place des crêtes, historique, phrase du ciel) : testé sous Node
+    js/coulee-shaders.js  les programmes GLSL du relief
 tests/Thermonitor.Tests xUnit : filtre, historique, format, hub, fichiers, serveur HTTP réel
 tests/web               node:test : logique de la page
 dev/mock-server.mjs     capteurs simulés pour travailler la page sans admin

@@ -12,7 +12,7 @@ public partial class StaticFilesTests
     public void The_whole_page_is_embedded()
     {
         Assert.Superset(
-            new HashSet<string> { "/index.html", "/app.css", "/js/app.js", "/js/charts.js", "/js/domain.js", "/js/feed.js", "/js/store.js", "/img/logo.png", "/img/favicon.ico" },
+            new HashSet<string> { "/index.html", "/app.css", "/coulee.css", "/js/app.js", "/js/charts.js", "/js/coulee.js", "/js/coulee-model.js", "/js/coulee-shaders.js", "/js/domain.js", "/js/feed.js", "/js/store.js", "/img/logo.png", "/img/favicon.ico" },
             Files.Paths.ToHashSet());
     }
 
