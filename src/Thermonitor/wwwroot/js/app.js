@@ -53,6 +53,7 @@ function onTick(d) {
   if (result === 'stale') return;
   slideTo(d.t);
   if (result === 'structural') rebuild();
+  else if (land) land.tick();
   else { refreshText(); requestRender(); }
 }
 
@@ -61,7 +62,7 @@ function connect() {
   es = new EventSource('/api/stream');
   es.addEventListener('snapshot', e => onSnapshot(JSON.parse(e.data)));
   es.addEventListener('tick', e => onTick(JSON.parse(e.data)));
-  es.addEventListener('config', e => { S.interval = JSON.parse(e.data).interval; renderSegs(); renderLive(); });
+  es.addEventListener('config', e => { S.interval = JSON.parse(e.data).interval; renderSegs(); land?.rate(); renderLive(); });
   es.onerror = () => {
     if (conn === 'ok' || conn === 'connecting') conn = 'lost';
     renderLive();
@@ -107,6 +108,7 @@ function rebuild() {
 
   const content = $('#content');
   content.textContent = '';
+  if (renderLand()) return;
   if (conn === 'connecting' || S.state === 'init' || (S.state === 'ready' && !S.t.length)) {
     content.append(h('div', 'empty', '<div class="spinner"></div>Lecture des capteurs…'));
     return;
@@ -134,6 +136,90 @@ function rebuild() {
   }
   refreshText();
   requestRender();
+}
+
+/* ---------- La coulée ---------- */
+let land = null, landKey = '', landLoading = false, landState = null;
+
+/** What the land is made of: while this stays the same, a new snapshot does not start it over. */
+const landShape = () => JSON.stringify([S.admin, S.pawnio, groups.map(g => [g.id, g.lines, g.cores])]);
+
+const landWanted = () => ui.land && conn !== 'connecting' && S.state === 'ready' && S.t.length > 0 && groups.length > 0;
+
+/** Shows the land when it is wanted and there is something to show. Returns true when it covers the page. */
+function renderLand() {
+  if (!landWanted()) { closeLand(); landState = null; return false; }
+  const key = landShape();
+  if (land && landKey === key) { land.rate(); land.refresh(); land.tick(); return true; }
+  if (land) landState = land.state();   // a sensor came or went: open again where the user was
+  closeLand();
+  landKey = key;
+  loadLand();
+  return true;
+}
+async function loadLand() {
+  if (landLoading) return;
+  landLoading = true;
+  let mod;
+  try {
+    mod = await import('./coulee.js');
+    await mod.loadStyles();
+  } catch (e) {
+    console.error(e);
+    landFailed('La coulée n’a pas pu se charger : réessaie dans un instant');
+    return;
+  } finally { landLoading = false; }
+  if (land || !landWanted()) return;
+  try {
+    const host = $('#land');
+    host.hidden = false;
+    document.documentElement.classList.add('land');
+    land = mod.mountCoulee(host, groups, landHidden(), {
+      live: liveState,
+      setWindow(ms) { ui.win = ms; storage.set('win', ms); renderSegs(); },
+      setRate,
+      classic: () => showLand(false),
+      lost: () => landFailed('La carte graphique a coupé l’affichage : retour à la vue classique'),
+    }, landState);
+    landState = null;
+    postTheme();
+  } catch (e) {
+    console.error(e);
+    landFailed('La coulée a besoin de la carte graphique (WebGL 2), indisponible ici : vue classique');
+  }
+}
+/** Back to the classic page for this session; the preference is kept for the next start. */
+function landFailed(msg) {
+  ui.land = false;
+  rebuild();
+  toast(msg);
+}
+function closeLand() {
+  land?.dispose();
+  land = null;
+  $('#land').hidden = true;
+  if (document.documentElement.classList.contains('land')) { document.documentElement.classList.remove('land'); postTheme(); }
+}
+function showLand(on) {
+  ui.land = on; storage.set('coulee', on);
+  jumpTo(S.t.length ? S.t[S.t.length - 1] : Date.now());
+  rebuild();
+}
+/** The banners of the classic page, told as a stretch of fog. */
+function landHidden() {
+  if (!S.admin) return {
+    title: 'Processeur, carte mère et mémoire dans le brouillard',
+    html: 'Sans les droits administrateur, Windows cache leurs températures.',
+    short: 'Processeur, carte mère et mémoire : cachés sans les droits administrateur.',
+    action: ELEVATE, act: elevate,
+  };
+  if (S.pawnio === false) return {
+    title: 'Processeur et carte mère dans le brouillard',
+    html: `Il manque le pilote PawnIO. Installe-le puis relance Thermonitor : <code>${PAWNIO_CMD}</code>`,
+    short: 'Processeur et carte mère : illisibles sans le pilote PawnIO.',
+    action: 'Copier la commande', act: copyPawnio,
+  };
+  return null;
 }
 
 function buildHero(g) {
@@ -287,7 +373,7 @@ function refreshText() {
 /* ================= chrome ================= */
 const WINDOWS = [[60e3, '1 min'], [300e3, '5 min'], [900e3, '15 min'], [3600e3, '1 h']];
 const RATES = [[500, '0,5 s'], [1000, '1 s'], [2000, '2 s']];
-const VIEWS = [['charts', 'Graphiques'], ['table', 'Tableau']];
+const VIEWS = [['land', 'Coulée'], ['charts', 'Graphiques'], ['table', 'Tableau']];
 
 function seg(el, items, current, onPick) {
   if (!el._built) {
@@ -305,15 +391,20 @@ function renderSegs() {
     jumpTo(S.t.length ? S.t[S.t.length - 1] : Date.now());
     requestRender();
   });
-  seg($('#rate'), RATES, S.interval, async v => {
-    try { await postAction('/api/interval', { ms: +v }); }
-    catch { toast('Impossible de changer la fréquence'); }
+  seg($('#rate'), RATES, S.interval, v => setRate(+v));
+  seg($('#view'), VIEWS, ui.land ? 'land' : ui.view, v => {
+    if (v === 'land') { showLand(true); return; }
+    ui.view = v; storage.set('view', v);
+    showLand(false);
   });
-  seg($('#view'), VIEWS, ui.view, v => { ui.view = v; storage.set('view', v); renderSegs(); rebuild(); });
+}
+async function setRate(ms) {
+  try { await postAction('/api/interval', { ms }); }
+  catch { toast('Impossible de changer la fréquence'); }
 }
 
-function renderLive() {
-  const el = $('#live');
+/** State of the feed in a few words; cls: ok, warn, bad or ''. */
+function liveState() {
   let cls = '', txt;
   if (conn === 'restarting') { cls = 'warn'; txt = 'Relance en administrateur…'; }
   else if (conn === 'dead') { cls = 'bad'; txt = 'Serveur arrêté · relance Thermonitor'; }
@@ -327,13 +418,37 @@ function renderLive() {
     const n = S.alive.filter(Boolean).length;
     txt = `En direct · ${n} capteur${n > 1 ? 's' : ''}${S.admin ? '' : ' · mode limité'}`;
   }
+  return { cls, txt };
+}
+function renderLive() {
+  const el = $('#live'), { cls, txt } = liveState();
   if (el.className !== 'live ' + cls) el.className = 'live ' + cls;
   setText($('span', el), txt);
+  land?.live();
 }
 
 function renderFooter() {
   setText($('#foot-lib'), 'LibreHardwareMonitor ' + (S.lib || ''));
   setText($('#foot-u'), S.state === 'ready' ? `Lecture des capteurs : ${Math.round(S.u)} ms` : '');
+}
+
+const ELEVATE = 'Relancer en administrateur', PAWNIO_CMD = 'winget install namazso.PawnIO';
+async function elevate(btn) {
+  btn.disabled = true; btn.textContent = 'Valide la demande Windows…';
+  try {
+    const j = await postAction('/api/elevate');
+    if (j.ok) {
+      conn = 'restarting'; renderLive(); btn.textContent = 'Relance…';
+      // The elevated copy should answer within seconds; if it died, say so instead of waiting forever.
+      setTimeout(() => { if (conn === 'restarting') { conn = 'dead'; renderLive(); toast('La version administrateur n’a pas démarré'); } }, RESTART_TIMEOUT_MS);
+      return;
+    }
+    toast('Demande refusée : on reste en mode limité');
+  } catch { toast('La relance a échoué'); }
+  btn.disabled = false; btn.textContent = ELEVATE;
+}
+async function copyPawnio() {
+  try { await navigator.clipboard.writeText(PAWNIO_CMD); toast('Commande copiée'); } catch { toast(PAWNIO_CMD); }
 }
 
 function renderBanners() {
@@ -343,33 +458,17 @@ function renderBanners() {
   if (!S.admin) {
     const b = h('div', 'banner', `<span class="badge">!</span>
       <div class="txt"><b>Mode limité.</b> Sans droits administrateur, Windows ne donne pas les températures du processeur, de la carte mère ni de la mémoire.</div>`);
-    const btn = h('button', 'btn', 'Relancer en administrateur');
+    const btn = h('button', 'btn', ELEVATE);
     btn.type = 'button';
-    btn.addEventListener('click', async () => {
-      btn.disabled = true; btn.textContent = 'Valide la demande Windows…';
-      try {
-        const j = await postAction('/api/elevate');
-        if (j.ok) {
-          conn = 'restarting'; renderLive(); btn.textContent = 'Relance…';
-          // The elevated copy should answer within seconds; if it died, say so instead of waiting forever.
-          setTimeout(() => { if (conn === 'restarting') { conn = 'dead'; renderLive(); toast('La version administrateur n’a pas démarré'); } }, RESTART_TIMEOUT_MS);
-          return;
-        }
-        toast('Demande refusée : on reste en mode limité');
-      } catch { toast('La relance a échoué'); }
-      btn.disabled = false; btn.textContent = 'Relancer en administrateur';
-    });
+    btn.addEventListener('click', () => elevate(btn));
     b.append(btn);
     box.append(b);
   } else if (S.pawnio === false) {
-    const cmd = 'winget install namazso.PawnIO';
     const b = h('div', 'banner', `<span class="badge">!</span>
-      <div class="txt"><b>Pilote PawnIO absent.</b> LibreHardwareMonitor en a besoin pour lire le processeur et la carte mère. Installe-le puis relance Thermonitor : <code>${cmd}</code></div>`);
+      <div class="txt"><b>Pilote PawnIO absent.</b> LibreHardwareMonitor en a besoin pour lire le processeur et la carte mère. Installe-le puis relance Thermonitor : <code>${PAWNIO_CMD}</code></div>`);
     const btn = h('button', 'btn ghost', 'Copier la commande');
     btn.type = 'button';
-    btn.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(cmd); toast('Commande copiée'); } catch { toast(cmd); }
-    });
+    btn.addEventListener('click', copyPawnio);
     b.append(btn);
     box.append(b);
   }
@@ -392,9 +491,13 @@ function applyTheme() {
   else delete document.documentElement.dataset.theme;
   readColors();
   $('#theme').innerHTML = svg(isDark() ? 'sun' : 'moon');
-  // Inside the Thermonitor window (WebView2), the title bar follows the page theme.
-  window.chrome?.webview?.postMessage({ theme: isDark() ? 'dark' : 'light' });
+  postTheme();
   requestRender();
+}
+/** Inside the Thermonitor window (WebView2), the title bar follows the page. La coulée is always dark. */
+function postTheme() {
+  const dark = isDark() || document.documentElement.classList.contains('land');
+  window.chrome?.webview?.postMessage({ theme: dark ? 'dark' : 'light' });
 }
 $('#theme').addEventListener('click', () => {
   ui.theme = isDark() ? 'light' : 'dark';

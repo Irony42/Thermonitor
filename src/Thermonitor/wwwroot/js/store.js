@@ -17,6 +17,7 @@ export const S = { sensors: [], t: [], v: [], alive: [], admin: false, pawnio: n
 /** Viewer preferences and hover state. */
 export const ui = {
   win: storage.get('win', 300000),
+  land: storage.get('coulee', true),   // La coulée fills the window; `view` is the classic page behind it
   view: storage.get('view', 'charts'),
   hidden: new Set(storage.get('hidden', [])),
   theme: storage.get('theme', null),

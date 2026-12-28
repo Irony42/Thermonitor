@@ -14,10 +14,10 @@ const VIEWPORT = { width: 1440, height: 1000, deviceScaleFactor: 1.5, mobile: fa
 
 // Each shot: page preferences, then the area covered by these selectors (union of their boxes).
 const SHOTS = [
-  { name: 'dashboard', prefs: { theme: 'dark', view: 'charts', win: 300000 }, area: ['.top', '.heroes', '.overview'] },
-  { name: 'cpu-cores', prefs: { theme: 'dark', view: 'charts', win: 300000 }, area: ['.card.wide'] },
-  { name: 'dashboard-light', prefs: { theme: 'light', view: 'charts', win: 300000 }, area: ['.top', '.heroes', '.overview'] },
-  { name: 'table', prefs: { theme: 'dark', view: 'table', win: 300000 }, area: ['.top', '.heroes', '.table-card'], maxHeight: 1250 },
+  { name: 'dashboard', prefs: { coulee: false, theme: 'dark', view: 'charts', win: 300000 }, area: ['.top', '.heroes', '.overview'] },
+  { name: 'cpu-cores', prefs: { coulee: false, theme: 'dark', view: 'charts', win: 300000 }, area: ['.card.wide'] },
+  { name: 'dashboard-light', prefs: { coulee: false, theme: 'light', view: 'charts', win: 300000 }, area: ['.top', '.heroes', '.overview'] },
+  { name: 'table', prefs: { coulee: false, theme: 'dark', view: 'table', win: 300000 }, area: ['.top', '.heroes', '.table-card'], maxHeight: 1250 },
 ];
 
 function findBrowser() {
