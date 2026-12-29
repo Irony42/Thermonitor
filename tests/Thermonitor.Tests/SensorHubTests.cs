@@ -167,6 +167,27 @@ public class SensorHubTests
         Assert.Equal(System.Text.Json.JsonValueKind.Null, data.GetProperty("v")[0][0].ValueKind);
     }
 
+    [Fact]
+    public void An_unstable_sensor_loses_its_past_and_resyncs_clients_once()
+    {
+        using var hub = new SensorHub(new FakeSensorSource(), admin: true);
+        var channel = Channel.CreateUnbounded<byte[]>();
+        hub.Subscribe(channel.Writer);
+        hub.Open();
+        SensorInfo[] sensors = [Sensor("/cpu"), Sensor("/board", glitchy: true)];
+
+        for (var n = 0; n <= ReadingFilter.UnstableJumps; n++)
+            hub.Accept(Frame(sensors, 40f + n, n % 2 == 0 ? 20f : 110f), 1000 * (n + 1));
+        hub.Accept(Frame(sensors, 50f, 20f), 60_000);
+
+        var frames = Drain(channel);
+        Assert.Equal(["snapshot", "tick", "tick", "tick", "tick", "snapshot", "tick"], frames.Select(f => f.Event));
+        var columns = frames[5].Data.GetProperty("v");
+        Assert.Equal([40.0, 41.0, 42.0, 43.0, 44.0, 45.0], columns[0].EnumerateArray().Select(e => e.GetDouble()));
+        Assert.All(columns[1].EnumerateArray(), e => Assert.Equal(System.Text.Json.JsonValueKind.Null, e.ValueKind));
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, frames[6].Data.GetProperty("v")[1].ValueKind);
+    }
+
     [Theory]
     [InlineData(10, SensorHub.MinIntervalMs)]
     [InlineData(2000, 2000)]

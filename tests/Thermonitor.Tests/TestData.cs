@@ -8,8 +8,8 @@ namespace Thermonitor.Tests;
 
 internal static class TestData
 {
-    public static SensorInfo Sensor(string id, bool glitchy = false, string hwType = "Cpu") =>
-        new(id, "Sensor " + id, "/hw", "Device", hwType, null, 0, glitchy);
+    public static SensorInfo Sensor(string id, bool glitchy = false, string hwType = "Cpu", string? name = null) =>
+        new(id, name ?? "Sensor " + id, "/hw", "Device", hwType, null, 0, glitchy);
 
     public static SensorFrame Frame(SensorInfo[] sensors, params float[] values) => new(sensors, values, ReadMs: 12.34);
 
