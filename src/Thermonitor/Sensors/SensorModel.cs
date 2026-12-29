@@ -5,7 +5,7 @@ namespace Thermonitor.Sensors;
 /// <param name="Hw">Identifier of the top-level device (CPU, GPU, board, drive...).</param>
 /// <param name="HwType">LibreHardwareMonitor hardware type of that device, e.g. <c>Cpu</c>.</param>
 /// <param name="Sub">Name of the sub-device (e.g. the Super I/O chip), null when read from the device itself.</param>
-/// <param name="Glitchy">Board sensors: prone to one-off junk readings, see <see cref="ReadingFilter"/>.</param>
+/// <param name="Glitchy">Board sensors: prone to junk readings, one-off or constant, see <see cref="ReadingFilter"/>.</param>
 internal sealed record SensorInfo(
     string Id,
     string Name,

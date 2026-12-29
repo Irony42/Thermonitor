@@ -33,6 +33,12 @@ internal sealed class History(int maxEntries = 7200, long maxAgeMs = 3_600_000)
         _rows.RemoveRange(0, drop);
     }
 
+    /// <summary>Forgets the whole past of one sensor.</summary>
+    public void Blank(int column)
+    {
+        foreach (var row in _rows) row[column] = float.NaN;
+    }
+
     /// <summary>
     /// Re-lays every row out for a new sensor list: <c>fromOld[i]</c> is the old column of new
     /// sensor <c>i</c>, or -1 for a sensor that did not exist (its past becomes NaN).

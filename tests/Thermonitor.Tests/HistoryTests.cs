@@ -52,6 +52,19 @@ public class HistoryTests
     }
 
     [Fact]
+    public void Blank_forgets_one_column_only()
+    {
+        var history = new History();
+        history.Add(1, [10f, 20f]);
+        history.Add(2, [11f, 21f]);
+
+        history.Blank(1);
+
+        Assert.Equal([10f, float.NaN], history.Rows[0]);
+        Assert.Equal([11f, float.NaN], history.Rows[1]);
+    }
+
+    [Fact]
     public void LastTime_is_null_when_empty()
     {
         var history = new History();

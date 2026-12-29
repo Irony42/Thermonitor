@@ -97,7 +97,7 @@ internal sealed class SensorHub(ISensorSource source, bool admin) : IDisposable
     {
         var changed = frame.Signature != _signature;
         if (changed) _filter.Reset(frame.Sensors);
-        var row = _filter.Apply(frame.Values);
+        var row = _filter.Apply(frame.Values, timeMs);
 
         lock (_gate)
         {
@@ -115,6 +115,17 @@ internal sealed class SensorHub(ISensorSource source, bool admin) : IDisposable
                 _history.Add(timeMs, row);
                 PublishLocked(SnapshotLocked());
                 Log.Write($"{_sensors.Count} temperature sensors: " + string.Join(", ", _sensors.Select(s => $"{s.HwName}/{s.Name}")));
+            }
+            else if (_filter.NewlyUnstable.Count > 0)
+            {
+                // Without a single reading left, the page stops listing the sensor: clients need a new snapshot.
+                _history.Add(timeMs, row);
+                foreach (var i in _filter.NewlyUnstable)
+                {
+                    _history.Blank(i);
+                    Log.Write($"{_sensors[i].HwName}/{_sensors[i].Name} ({_sensors[i].Id}) keeps jumping by more than {ReadingFilter.MaxJump:0} °C: no probe behind it, ignored until the next start");
+                }
+                PublishLocked(SnapshotLocked());
             }
             else
             {

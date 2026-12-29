@@ -167,6 +167,34 @@ public class SensorHubTests
         Assert.Equal(System.Text.Json.JsonValueKind.Null, data.GetProperty("v")[0][0].ValueKind);
     }
 
+    [Fact]
+    public void An_unstable_sensor_loses_its_past_and_resyncs_clients_once()
+    {
+        using var hub = new SensorHub(new FakeSensorSource(), admin: true);
+        var channel = Channel.CreateUnbounded<byte[]>();
+        hub.Subscribe(channel.Writer);
+        hub.Open();
+        SensorInfo[] sensors = [Sensor("/gpu", hwType: "GpuNvidia"), Sensor("/board", glitchy: true, hwType: "Motherboard")];
+
+        var n = 0;
+        var frames = new List<(string Event, System.Text.Json.JsonElement Data)>();
+        while (frames.Count(f => f.Event == "snapshot") < 2)
+        {
+            Assert.True(n < 100, "the sensor was never dropped");
+            hub.Accept(Frame(sensors, 40f, n % 10 < 5 ? 20f : 110f), 1000 * ++n);
+            frames.AddRange(Drain(channel));
+        }
+        hub.Accept(Frame(sensors, 41f, 20f), 1000 * ++n);
+
+        var columns = frames[^1].Data.GetProperty("v");
+        Assert.All(columns[0].EnumerateArray(), e => Assert.Equal(40.0, e.GetDouble()));
+        Assert.Equal(n - 1, columns[1].GetArrayLength());
+        Assert.All(columns[1].EnumerateArray(), e => Assert.Equal(System.Text.Json.JsonValueKind.Null, e.ValueKind));
+        var (evt, data) = Assert.Single(Drain(channel));
+        Assert.Equal("tick", evt);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, data.GetProperty("v")[1].ValueKind);
+    }
+
     [Theory]
     [InlineData(10, SensorHub.MinIntervalMs)]
     [InlineData(2000, 2000)]
