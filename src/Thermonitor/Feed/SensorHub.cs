@@ -97,7 +97,7 @@ internal sealed class SensorHub(ISensorSource source, bool admin) : IDisposable
     {
         var changed = frame.Signature != _signature;
         if (changed) _filter.Reset(frame.Sensors);
-        var row = _filter.Apply(frame.Values);
+        var row = _filter.Apply(frame.Values, timeMs);
 
         lock (_gate)
         {

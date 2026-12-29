@@ -21,13 +21,15 @@ internal sealed class ReadingFilter
     internal const int MaxHeld = 3;
 
     /// <summary>
-    /// This many jumps within <see cref="UnstableWindow"/> readings and the sensor is dropped. A one-off
-    /// spike makes two (up, then down), so two of them are forgiven.
+    /// This many lasting jumps within <see cref="UnstableWindowMs"/> and the sensor is dropped. Short spikes
+    /// never count: they are flattened before.
     /// </summary>
-    internal const int UnstableJumps = 5;
+    internal const int UnstableJumps = 3;
 
-    /// <summary>In readings, not in time: two minutes at the default interval.</summary>
-    internal const int UnstableWindow = 120;
+    internal const long UnstableWindowMs = 120_000;
+
+    /// <summary>How far a board's copy of the CPU temperature may be from the CPU's own sensors.</summary>
+    internal const float CpuMargin = 15f;
 
     private readonly HashSet<string> _unstableIds = [];   // survives Reset: a floating input stays one
     private readonly List<int> _newlyUnstable = [];
@@ -36,9 +38,9 @@ internal sealed class ReadingFilter
     private bool[] _unstable = [];
     private float[] _last = [];
     private int[] _held = [];
-    private float[] _previous = [];     // last plausible reading, before any smoothing
-    private Queue<long>[] _jumps = [];  // reading numbers of the recent jumps
-    private long _reading;
+    private Queue<long>[] _jumps = [];                         // times of the recent lasting jumps
+    private int[] _cpu = [];                                   // columns of the CPU's own sensors
+    private readonly Queue<(float Min, float Max)> _cpuRange = [];   // one per reading, as far back as a jump is held
 
     /// <summary>Columns dropped by the last <see cref="Apply"/>: what they showed before was junk too.</summary>
     public IReadOnlyList<int> NewlyUnstable => _newlyUnstable;
@@ -49,36 +51,38 @@ internal sealed class ReadingFilter
         _sensors = sensors;
         _glitchy = sensors.Select(s => s.Glitchy).ToArray();
         _unstable = sensors.Select(s => _unstableIds.Contains(s.Id)).ToArray();
-        _previous = Enumerable.Repeat(float.NaN, sensors.Count).ToArray();
         _jumps = sensors.Select(_ => new Queue<long>()).ToArray();
+        _cpu = Enumerable.Range(0, sensors.Count).Where(i => sensors[i].HwType == "Cpu").ToArray();
+        _cpuRange.Clear();
         _newlyUnstable.Clear();
         _last = Enumerable.Repeat(float.NaN, sensors.Count).ToArray();
         _held = new int[sensors.Count];
     }
 
-    public float[] Apply(float[] raw)
+    public float[] Apply(float[] raw, long timeMs)
     {
         if (raw.Length != _glitchy.Length)
             throw new ArgumentException($"{raw.Length} values for {_glitchy.Length} sensors: call Reset() first", nameof(raw));
 
-        _reading++;
         _newlyUnstable.Clear();
+        TrackCpu(raw);
         var row = new float[raw.Length];
         for (var i = 0; i < raw.Length; i++)
         {
             var v = Plausible(raw[i]);
-            if (_unstable[i] || BecomesUnstable(i, v))
-            {
-                row[i] = float.NaN;
-                continue;
-            }
+            if (_unstable[i]) v = float.NaN;
             if (_glitchy[i] && !float.IsNaN(v))
             {
                 var last = _last[i];
-                if (!float.IsNaN(last) && Math.Abs(v - last) > MaxJump && _held[i] < MaxHeld)
+                var jumped = Math.Abs(v - last) > MaxJump;   // false on the first reading (NaN)
+                if (jumped && _held[i] < MaxHeld)
                 {
                     _held[i]++;
                     v = last;
+                }
+                else if (jumped && BecomesUnstable(i, last, v, timeMs))
+                {
+                    v = float.NaN;
                 }
                 else
                 {
@@ -91,17 +95,14 @@ internal sealed class ReadingFilter
         return row;
     }
 
-    private bool BecomesUnstable(int i, float v)
+    /// <summary>Records a lasting jump of a board sensor; true when it is one too many.</summary>
+    private bool BecomesUnstable(int i, float from, float to, long timeMs)
     {
-        if (!_glitchy[i] || float.IsNaN(v) || FollowsCpuDie(_sensors[i].Name)) return false;
-
-        var jumped = Math.Abs(v - _previous[i]) > MaxJump;   // false on the first reading (NaN)
-        _previous[i] = v;
-        if (!jumped) return false;
+        if (RelaysCpu(_sensors[i].Name) || CpuCouldShow(from, to)) return false;
 
         var jumps = _jumps[i];
-        jumps.Enqueue(_reading);
-        while (_reading - jumps.Peek() >= UnstableWindow) jumps.Dequeue();
+        jumps.Enqueue(timeMs);
+        while (timeMs - jumps.Peek() > UnstableWindowMs) jumps.Dequeue();
         if (jumps.Count < UnstableJumps) return false;
 
         _unstable[i] = true;
@@ -110,10 +111,38 @@ internal sealed class ReadingFilter
         return true;
     }
 
-    /// <summary>Board sensors that relay the CPU's own reading: that one really does jump under bursts of load.</summary>
-    internal static bool FollowsCpuDie(string name) =>
+    /// <summary>
+    /// Board inputs that relay the CPU's own temperature, which really does jump under bursts of load
+    /// (PECI on Intel; TSI, read over SMBus, on AMD).
+    /// </summary>
+    internal static bool RelaysCpu(string name) =>
         name.Contains("CPU", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("PECI", StringComparison.OrdinalIgnoreCase);
+        name.Contains("PECI", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("SMBus", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("TSI", StringComparison.OrdinalIgnoreCase);
+
+    // On boards LibreHardwareMonitor does not know, the CPU relay is a mere "Temperature #2": a jump between
+    // two values the CPU itself has just been showing is not held against the sensor.
+    private bool CpuCouldShow(float from, float to)
+    {
+        var min = _cpuRange.Min(r => r.Min) - CpuMargin;
+        var max = _cpuRange.Max(r => r.Max) + CpuMargin;
+        return from >= min && from <= max && to >= min && to <= max;
+    }
+
+    private void TrackCpu(float[] raw)
+    {
+        float min = float.PositiveInfinity, max = float.NegativeInfinity;
+        foreach (var c in _cpu)
+        {
+            var v = Plausible(raw[c]);
+            if (float.IsNaN(v)) continue;
+            min = Math.Min(min, v);
+            max = Math.Max(max, v);
+        }
+        _cpuRange.Enqueue((min, max));   // infinite, so matching nothing, when the CPU gave no reading
+        while (_cpuRange.Count > MaxHeld + 2) _cpuRange.Dequeue();
+    }
 
     public static float Plausible(float v) =>
         float.IsFinite(v) && v >= MinPlausible && v < MaxPlausible ? v : float.NaN;

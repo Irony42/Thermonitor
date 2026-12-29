@@ -174,18 +174,25 @@ public class SensorHubTests
         var channel = Channel.CreateUnbounded<byte[]>();
         hub.Subscribe(channel.Writer);
         hub.Open();
-        SensorInfo[] sensors = [Sensor("/cpu"), Sensor("/board", glitchy: true)];
+        SensorInfo[] sensors = [Sensor("/gpu", hwType: "GpuNvidia"), Sensor("/board", glitchy: true, hwType: "Motherboard")];
 
-        for (var n = 0; n <= ReadingFilter.UnstableJumps; n++)
-            hub.Accept(Frame(sensors, 40f + n, n % 2 == 0 ? 20f : 110f), 1000 * (n + 1));
-        hub.Accept(Frame(sensors, 50f, 20f), 60_000);
+        var n = 0;
+        var frames = new List<(string Event, System.Text.Json.JsonElement Data)>();
+        while (frames.Count(f => f.Event == "snapshot") < 2)
+        {
+            Assert.True(n < 100, "the sensor was never dropped");
+            hub.Accept(Frame(sensors, 40f, n % 10 < 5 ? 20f : 110f), 1000 * ++n);
+            frames.AddRange(Drain(channel));
+        }
+        hub.Accept(Frame(sensors, 41f, 20f), 1000 * ++n);
 
-        var frames = Drain(channel);
-        Assert.Equal(["snapshot", "tick", "tick", "tick", "tick", "snapshot", "tick"], frames.Select(f => f.Event));
-        var columns = frames[5].Data.GetProperty("v");
-        Assert.Equal([40.0, 41.0, 42.0, 43.0, 44.0, 45.0], columns[0].EnumerateArray().Select(e => e.GetDouble()));
+        var columns = frames[^1].Data.GetProperty("v");
+        Assert.All(columns[0].EnumerateArray(), e => Assert.Equal(40.0, e.GetDouble()));
+        Assert.Equal(n - 1, columns[1].GetArrayLength());
         Assert.All(columns[1].EnumerateArray(), e => Assert.Equal(System.Text.Json.JsonValueKind.Null, e.ValueKind));
-        Assert.Equal(System.Text.Json.JsonValueKind.Null, frames[6].Data.GetProperty("v")[1].ValueKind);
+        var (evt, data) = Assert.Single(Drain(channel));
+        Assert.Equal("tick", evt);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, data.GetProperty("v")[1].ValueKind);
     }
 
     [Theory]

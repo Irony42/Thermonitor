@@ -50,7 +50,7 @@ Deux présentations des mêmes mesures. L'appli s'ouvre sur **La coulée** ; le 
 - **Une carte par composant** : courbes des capteurs, légende cliquable (masquer une courbe), min / max sur la fenêtre. Pour le processeur, une carte thermique cœur par cœur.
 - **Fenêtre** de 1 min à 1 h, mesure toutes les 0,5 / 1 / 2 s, thème clair ou sombre, vue tableau.
 
-**Capteurs de carte mère fantaisistes** : certaines entrées de la puce de surveillance n'ont aucune sonde branchée et affichent n'importe quoi, par exemple 17 °C puis 110 °C une seconde plus tard. Thermonitor les repère à ces sauts répétés et les retire de l'affichage, en général en moins de deux minutes. Le journal dit lesquelles.
+**Capteurs de carte mère fantaisistes** : certaines entrées de la puce de surveillance n'ont aucune sonde branchée et affichent n'importe quoi, par exemple 17 °C puis 110 °C une seconde plus tard. Thermonitor les repère à ces sauts répétés et les retire de l'affichage au bout d'une minute environ, à chaque démarrage. Le journal dit lesquelles.
 
 ## Télécharger
 

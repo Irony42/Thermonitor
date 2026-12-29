@@ -42,6 +42,15 @@ test('a first reading from a dead sensor asks for a rebuild', () => {
   assert.ok(rebuilt.every(a => a.length === S.t.length), 'rebuilt overview is aligned with the samples');
 });
 
+test('a sensor whose past is erased by a new snapshot is no longer listed', () => {
+  const { S } = setup([1000, 2000], [[40, 42], [44, 46], [17, 110]]);
+  assert.equal(buildGroups(S.sensors, S.alive).length, 2);
+  applySnapshot(S, snapshot([1000, 2000, 3000], [[40, 42, 41], [44, 46, 45], [null, null, null]]));
+  const groups = buildGroups(S.sensors, S.alive);
+  assert.equal(groups.length, 1);
+  assert.equal(applyTick(S, { t: 4000, u: 7, v: [41, 45, null] }, groups, buildDerived(S, groups)), 'ok', 'it stays away');
+});
+
 test('a tick for another sensor list asks for a resync and changes nothing', () => {
   const { S, groups, derived } = setup();
   assert.equal(applyTick(S, { t: 3000, u: 7, v: [41, 45] }, groups, derived), 'resync');
