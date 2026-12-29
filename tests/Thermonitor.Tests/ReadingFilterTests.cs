@@ -160,6 +160,23 @@ public class ReadingFilterTests
     }
 
     [Fact]
+    public void Jumps_from_before_the_clock_was_set_back_are_forgotten()
+    {
+        var filter = FilterFor(Board());
+        filter.Apply([36f], 0);
+        void Jump(float to, long timeMs)
+        {
+            for (var n = 0; n <= ReadingFilter.MaxHeld; n++) filter.Apply([to], timeMs + n);
+        }
+
+        Jump(80f, 10_000_000);
+        Jump(36f, 10_001_000);
+        Jump(80f, 1_000);
+
+        Assert.Equal(80f, filter.Apply([80f], 2_000)[0]);
+    }
+
+    [Fact]
     public void Steady_heating_and_cooling_does_not_drop_a_sensor()
     {
         var ramp = Enumerable.Range(0, 1000).Select(n => 60f + 40f * MathF.Sin(n / 4f));   // up to 10 °C per reading
@@ -178,16 +195,18 @@ public class ReadingFilterTests
         Assert.Equal(kept, DroppedAt(FilterFor(Board(name)), Bursts(40f, 85f)) < 0);
 
     [Theory]
-    [InlineData(45f, 80f, true)]    // follows the CPU, slightly off
-    [InlineData(17f, 110f, false)]  // does not
-    public void Unnamed_board_sensor_may_jump_where_the_cpu_does(float low, float high, bool kept)
+    [InlineData(42f, 80f, 0, true)]     // follows the CPU, slightly off
+    [InlineData(42f, 80f, 1, true)]     // a little late too
+    [InlineData(42f, 80f, 3, true)]
+    [InlineData(17f, 110f, 0, false)]   // does not follow it
+    public void Unnamed_board_sensor_may_jump_where_the_cpu_does(float low, float high, int lag, bool kept)
     {
         var filter = FilterFor(Sensor("cpu"), Board("Temperature #2"));
 
         var dropped = false;
-        foreach (var (n, (cpu, board)) in Bursts(40f, 85f).Zip(Bursts(low, high)).Index())
+        for (var n = 0; n < 300; n++)   // the load comes and goes every 15 s
         {
-            filter.Apply([cpu, board], n * 1000);
+            filter.Apply([n % 30 < 15 ? 40f : 85f, (n + 30 - lag) % 30 < 15 ? low : high], n * 1000);
             dropped |= filter.NewlyUnstable.Count > 0;
         }
 

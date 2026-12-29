@@ -31,6 +31,12 @@ internal sealed class ReadingFilter
     /// <summary>How far a board's copy of the CPU temperature may be from the CPU's own sensors.</summary>
     internal const float CpuMargin = 15f;
 
+    /// <summary>
+    /// Readings of the CPU to compare a jump with. The jump itself is held for <see cref="MaxHeld"/> of them, the
+    /// rest lets the board show the CPU's temperature a few readings late.
+    /// </summary>
+    internal const int CpuReadings = 10;
+
     private readonly HashSet<string> _unstableIds = [];   // survives Reset: a floating input stays one
     private readonly List<int> _newlyUnstable = [];
     private IReadOnlyList<SensorInfo> _sensors = [];
@@ -40,7 +46,7 @@ internal sealed class ReadingFilter
     private int[] _held = [];
     private Queue<long>[] _jumps = [];                         // times of the recent lasting jumps
     private int[] _cpu = [];                                   // columns of the CPU's own sensors
-    private readonly Queue<(float Min, float Max)> _cpuRange = [];   // one per reading, as far back as a jump is held
+    private readonly Queue<(float Min, float Max)> _cpuRange = [];   // one per reading
 
     /// <summary>Columns dropped by the last <see cref="Apply"/>: what they showed before was junk too.</summary>
     public IReadOnlyList<int> NewlyUnstable => _newlyUnstable;
@@ -101,6 +107,7 @@ internal sealed class ReadingFilter
         if (RelaysCpu(_sensors[i].Name) || CpuCouldShow(from, to)) return false;
 
         var jumps = _jumps[i];
+        if (jumps.Count > 0 && timeMs < jumps.Last()) jumps.Clear();   // the clock was set back
         jumps.Enqueue(timeMs);
         while (timeMs - jumps.Peek() > UnstableWindowMs) jumps.Dequeue();
         if (jumps.Count < UnstableJumps) return false;
@@ -141,7 +148,7 @@ internal sealed class ReadingFilter
             max = Math.Max(max, v);
         }
         _cpuRange.Enqueue((min, max));   // infinite, so matching nothing, when the CPU gave no reading
-        while (_cpuRange.Count > MaxHeld + 2) _cpuRange.Dequeue();
+        while (_cpuRange.Count > CpuReadings) _cpuRange.Dequeue();
     }
 
     public static float Plausible(float v) =>
